@@ -1,0 +1,14 @@
+# For `docker-compose` dbt service: Postgres is host `db`, port 5432.
+# For local dbt on your machine, copy to ~/.dbt/profiles.yml and set host: localhost, port: 5000.
+my_project:
+  target: dev
+  outputs:
+    dev:
+      type: postgres
+      host: db
+      port: 5432
+      user: db_user
+      password: db_password
+      dbname: db
+      schema: dev
+      threads: 4
