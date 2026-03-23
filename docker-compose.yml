@@ -1,0 +1,132 @@
+x-superset-user: &superset-user root
+x-superset-volumes: &superset-volumes
+  # /app/pythonpath_docker will be appended to the PYTHONPATH in the final container
+  - ./docker:/app/docker
+  - ./docker/superset_config.py:/app/pythonpath/superset_config.py
+
+services:
+  db:
+    container_name: postgres_container
+    image: postgres:14.17
+    ports:
+      - "5000:5432"
+    environment:
+      POSTGRES_USER: db_user
+      POSTGRES_PASSWORD: db_password
+      POSTGRES_DB: db
+    volumes:
+      - ./postgres/data:/var/lib/postgresql/data
+      # Runs only on first init (empty data dir). Creates airflow user and airflow_db.
+      - ./postgres/airflow_init.sql:/docker-entrypoint-initdb.d/airflow_init.sql
+      - ./postgres/superset_init.sql:/docker-entrypoint-initdb.d/superset_init.sql
+    networks:
+      - my_network
+  
+  af:
+    container_name: airflow_container
+    hostname: airflow
+    build:
+      context: .
+      dockerfile: Dockerfile.airflow
+    image: weather-airflow:3.0.0-docker
+    # Match host `docker` group so user `airflow` can use /var/run/docker.sock (see .env.example).
+    group_add:
+      - "${DOCKER_GID:-0}"
+    ports:
+      - "8080:8080"
+    environment:
+      AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: postgresql+psycopg2://airflow:airflow@db:5432/airflow_db
+      # So insert_record.py (ingest task) connects to Postgres via Docker network
+      DB_HOST: db
+      DB_PORT: "5432"
+      # DockerOperator bind mounts use paths on the Docker *host* (see dbt-orchestrator DAG)
+      WEATHER_PROJECT_HOST_ROOT: /root/nihal_test/airflow/weather-data-project
+      # Compose project network name: docker network ls | grep my_network
+      DOCKER_NETWORK: weather-data-project_my_network
+      # Fixes served task logs: http://:8793/... "No host supplied" when hostname is empty (Airflow 3 + Docker)
+      AIRFLOW__CORE__HOSTNAME_CALLABLE: airflow.utils.net.get_host_ip_address
+      # Airflow 3: avoid startup race where LocalExecutor hits execution API before it listens
+      # (httpx ConnectError 111 / task fails while still "queued").
+      AIRFLOW__CORE__EXECUTION_API_SERVER_URL: http://127.0.0.1:8080/execution/
+      AIRFLOW__API__WORKERS: "1"
+      AIRFLOW__WORKERS__EXECUTION_API_RETRIES: "40"
+      AIRFLOW__WORKERS__EXECUTION_API_RETRY_WAIT_MIN: "2.0"
+      # Weatherstack (see .env.example — never commit real keys)
+      WEATHERSTACK_API_KEY: ${WEATHERSTACK_API_KEY:-}
+      WEATHER_USE_MOCK_ON_429: ${WEATHER_USE_MOCK_ON_429:-true}
+    command: >
+      bash -c "airflow db migrate && airflow standalone"
+    volumes:
+      - ./airflow/dags:/opt/airflow/dags
+      - ./api-request:/opt/airflow/api-request
+      - /var/run/docker.sock:/var/run/docker.sock
+    depends_on:
+      - db
+    networks:
+      - my_network
+  
+  dbt:
+    container_name: dbt_container
+    image: ghcr.io/dbt-labs/dbt-postgres:1.9.latest
+    volumes:
+      - ./dbt/my_project:/usr/app
+      # Container path must be absolute (not root/.dbt)
+      - ./dbt:/root/.dbt
+    working_dir: /usr/app
+    depends_on:
+      - db
+    networks:
+      - my_network
+    command: ["run", "--full-refresh"]
+
+  superset:
+    env_file:
+      - docker/.env
+    image: apache/superset:3.0.0-py310
+    # bash: bind mounts often lack +x (exec permission denied)
+    command: ["/bin/bash", "/app/docker/docker-bootstrap.sh", "app"]
+    restart: unless-stopped
+    ports:
+      - ${SUPERSET_PORT:-8088}:8088
+    user: *superset-user
+    depends_on:
+      superset-init:
+        condition: service_completed_successfully
+    volumes: *superset-volumes
+    networks:
+      - my_network
+  
+  superset-init:
+    image: apache/superset:3.0.0-py310
+    command: ["/bin/bash", "/app/docker/docker-init.sh"]
+    env_file:
+      - docker/.env
+    depends_on:
+      db:
+        condition: service_started
+      redis:
+        condition: service_started
+    user: *superset-user
+    volumes: *superset-volumes
+    healthcheck:
+      disable: true
+    networks:
+      - my_network
+  redis:
+    image: redis:7
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:${REDIS_PORT:-6379}:6379"
+    volumes:
+      - redis:/data
+    # Must match superset/superset-init so hostname "redis" resolves
+    networks:
+      - my_network
+
+networks:
+  my_network:
+    driver: bridge
+
+volumes:
+  redis:
+    external: false 

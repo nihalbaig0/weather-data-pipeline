@@ -1,0 +1,21 @@
+# Secrets
+.env
+docker/.env
+
+# Python
+venv/
+__pycache__/
+*.pyc
+
+# Postgres persistent data
+postgres/data/
+
+# dbt artifacts
+dbt/logs/
+dbt/my_project/logs/
+dbt/my_project/target/
+dbt/my_project/dbt_packages/
+dbt/.user.yml
+
+# OS
+.DS_Store

@@ -1,0 +1,6 @@
+# Extend official Airflow image with Docker provider (avoids _PIP_ADDITIONAL_REQUIREMENTS at runtime,
+# which fails when the container runs as root).
+FROM apache/airflow:3.0.0
+
+USER airflow
+RUN pip install --no-cache-dir "apache-airflow-providers-docker>=3.0.0"
